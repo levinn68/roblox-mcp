@@ -1,29 +1,28 @@
 # Continue From Here — Roblox MCP
 
-Last updated: Stage 3 (Phase 6 Automated Testing Complete)
+Last updated: Stage 4 (Phase 7 Documentation Complete)
 Repository: `https://github.com/levinn68/roblox-mcp` (branch: `main`)
 
-## Completed Stages
+## Completed Stages (Verified & Pushed to `main`)
 
-- **Stage 0 — Repository Audit & Upload Fix** (`361c538` -> atomic GitHub commits): Inspected all 9 starter files in `levinn68/roblox-mcp` and switched to atomic multi-file commits to avoid missing-SHA conflicts.
-- **Stage 1 — Phase 1 (MCP Core) & Phase 3 (Remote Bridge)**:
-  - Commits: `06f35ba`, `a1853a2`, `a5d244c`
-  - Official `@modelcontextprotocol/sdk` Streamable HTTP transport (`POST /mcp`), Zod validation, Bearer auth, rate limiting, structured JSON responses, explicit `confirm=true` guard on destructive tools (`execute_luau`, `script_edit`, `delete_instance`).
-  - All 14 required MCP tools implemented: `roblox_status`, `execute_luau`, `inspect_instance`, `search_game_tree`, `script_read`, `script_edit`, `start_stop_play`, `get_selected_instance`, `get_game_services`, `create_instance`, `delete_instance`, `set_instance_property`, `get_script_errors`, `get_output_logs`.
-  - Durable bridge storage backends: Upstash Redis REST (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`) and Supabase PostgREST (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, schema in `supabase/migrations/001_roblox_mcp_bridge.sql`), plus local-only `MemoryStore` guarded to throw on `VERCEL=1`.
-- **Stage 2 — Phase 2 (Roblox Studio Connector Plugin)**:
-  - Commit: `867a8cc`
-  - `plugin/RobloxConnector.lua`: DockWidget UI, `HttpService:RequestAsync` polling with exponential backoff, one-time pairing token exchange, session heartbeat, `LogService.MessageOut` and `ScriptContext.Error` ring buffers, `ChangeHistoryService` undo waypoints, local "Allow Remote Luau Execution" safety toggle (OFF by default), and all 13 Studio-side handlers.
-- **Stage 3 — Phase 6 (Automated Testing & Node 18 Compatibility Fix)**:
-  - Added Node 18 `globalThis.crypto` polyfill (`node:crypto` `webcrypto`) in `src/mcp-server.js` for full compatibility with Node 18+ serverless and test runtimes.
-  - Added `test/roblox-mcp.test.js` covering: health endpoint, Vercel durable-store guard, MCP auth (401 missing/bad token), invalid JSON (-32700), GET /mcp (405), MCP `initialize`, `tools/list` (all 14 tools), `confirm=true` enforcement, one-time pairing token enforcement, heartbeat, multi-session isolation, script read/edit, playtest control, command timeout, session expiration & reconnection, and rate limiting.
-  - Verified locally: `npm run check` (11/11 files, exit 0) and `npm test` (4/4 test suites passed, 0 failed, 3.6s).
+1. **Stage 0 — Repository Audit & Upload Fix** (`361c538`): Audited all 9 original files and eliminated missing-SHA upload failures via atomic commits.
+2. **Stage 1 — Phase 1 (MCP Core) & Phase 3 (Remote Bridge)** (`06f35ba`, `a1853a2`, `a5d244c`):
+   - `@modelcontextprotocol/sdk` Streamable HTTP server (`POST /mcp`), Zod validation, Bearer auth, rate limiting, `confirm=true` destructive guards, and all 14 required Roblox tools.
+   - Durable bridge storage for Upstash Redis REST and Supabase PostgREST (`supabase/migrations/001_roblox_mcp_bridge.sql`), plus guarded local-only `MemoryStore`.
+3. **Stage 2 — Phase 2 (Roblox Studio Connector Plugin)** (`867a8cc`):
+   - `plugin/RobloxConnector.lua` using `HttpService:RequestAsync` polling, exponential backoff, DockWidget UI, undo waypoints, log/error ring buffers, and local `execute_luau` opt-in toggle.
+4. **Stage 3 — Phase 6 (Automated Testing & Node 18 Fix)** (`cceac72`):
+   - Added Node 18 `globalThis.crypto` polyfill in `src/mcp-server.js` and `test/roblox-mcp.test.js`.
+   - Verified locally: `npm run check` (11/11 files, exit 0) and `npm test` (4/4 suites passed, 0 failed, 3.6s).
+5. **Stage 4 — Phase 7 (Documentation)** (this commit):
+   - Created/updated `README.md`, `INSTALLATION.md`, `ARCHITECTURE.md`, `API.md`, `SECURITY.md`, `DRIVE-STUDIO-INTEGRATION.md`, `CHANGELOG.md`, `CONTINUE-FROM-HERE.md`, and `.env.example`.
 
-## Next Stages
+## Remaining Stages & Current Blocker
 
-- **Stage 4 — Phase 7 (Documentation)**: Write and push `README.md`, `INSTALLATION.md`, `ARCHITECTURE.md`, `API.md`, `SECURITY.md`, `DRIVE-STUDIO-INTEGRATION.md`, `CHANGELOG.md`, `CONTINUE-FROM-HERE.md`, and `.env.example`.
 - **Stage 5 — Phase 4 (Vercel Deployment) & Phase 5 (DRIVE Studio Integration)**:
   - **Blocker**: Vercel Official MCP in DRIVE is currently unauthorized (`authorized: false`).
-  - Once Vercel is authorized (or deployed via Vercel Dashboard from `levinn68/roblox-mcp` `main`) and environment variables (`MCP_AUTH_TOKEN` + Upstash Redis or Supabase credentials) are configured:
-    1. Verify live `GET https://<deployment>/health` and `POST https://<deployment>/mcp` (`initialize` + `tools/list`).
-    2. Register the live HTTPS `/mcp` endpoint in DRIVE STUDIO with Bearer auth and confirm all 14 Roblox tools appear in DRIVE TOOLS.
+  - **To Unblock**:
+    1. Authorize Vercel Official MCP in DRIVE (or import `levinn68/roblox-mcp` in the Vercel Dashboard).
+    2. Set `MCP_AUTH_TOKEN` and either Upstash Redis (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`) or Supabase (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` after running `supabase/migrations/001_roblox_mcp_bridge.sql`) in Vercel environment variables.
+    3. Deploy `main` and verify live `GET https://<deployment>/health` and `POST https://<deployment>/mcp` (`initialize` + `tools/list`).
+    4. Register `https://<deployment>/mcp` in DRIVE STUDIO with `Authorization: Bearer <MCP_AUTH_TOKEN>` and verify all 14 Roblox tools appear in DRIVE TOOLS.
