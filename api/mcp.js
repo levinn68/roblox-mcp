@@ -1,30 +1,72 @@
-import { createServer } from "../src/mcp-server.js";
+import { handleMcpHttpRequest } from "../src/mcp-server.js";
+import { getRuntime, readJsonBody, sendJson } from "../src/http/runtime.js";
+import {
+  applyCorsHeaders,
+  enforceRateLimit,
+  getClientIp,
+  verifyMcpAuth
+} from "../src/security/auth.js";
 
-const server = createServer();
+export async function handleMcpEndpoint(req, res, runtime = getRuntime()) {
+  const { config, store, bridge, logger } = runtime;
+  applyCorsHeaders(req, res, config);
 
-export default async function handler(req, res) {
-  const origin = req.headers.origin;
-  res.setHeader("Access-Control-Allow-Origin", origin || "*");
-  res.setHeader("Access-Control-Allow-Headers", "authorization, content-type, mcp-session-id, mcp-protocol-version");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-  if (req.method === "OPTIONS") return res.status(204).end();
-
-  const auth = req.headers.authorization || "";
-  const expected = process.env.MCP_AUTH_TOKEN;
-  if (!expected || auth !== `Bearer ${expected}`) {
-    return res.status(401).json({ error: "Unauthorized" });
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    return res.end();
   }
 
-  // Stateless request handling for serverless HTTP. Tool calls that need a live
-  // Studio session are explicitly rejected until a durable bridge is configured.
+  const ip = getClientIp(req);
+  const rl = await enforceRateLimit(store, `mcp:${ip}`, config);
+  res.setHeader("X-RateLimit-Limit", String(rl.limit));
+  res.setHeader("X-RateLimit-Remaining", String(rl.remaining));
+  if (!rl.allowed) {
+    return sendJson(
+      res,
+      429,
+      {
+        jsonrpc: "2.0",
+        error: { code: -32029, message: "Rate limit exceeded. Retry later." },
+        id: null
+      },
+      { "Retry-After": String(rl.retryAfterSec) }
+    );
+  }
+
+  const auth = verifyMcpAuth(req, config);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, {
+      jsonrpc: "2.0",
+      error: { code: -32001, message: auth.error },
+      id: null
+    });
+  }
+
+  let parsedBody;
+  if (req.method === "POST") {
+    try {
+      parsedBody = await readJsonBody(req);
+    } catch (err) {
+      return sendJson(res, err.status || 400, {
+        jsonrpc: "2.0",
+        error: { code: -32700, message: err.message || "Parse error" },
+        id: null
+      });
+    }
+  }
+
+  await handleMcpHttpRequest(req, res, { bridge, config, logger, parsedBody });
+}
+
+export default async function handler(req, res) {
   try {
-    const response = await server.handleRequest(req);
-    res.status(response.status || 200);
-    for (const [key, value] of Object.entries(response.headers || {})) res.setHeader(key, value);
-    if (response.body == null) return res.end();
-    if (typeof response.body === "string") return res.send(response.body);
-    return res.json(response.body);
-  } catch (error) {
-    return res.status(500).json({ error: "MCP request failed", message: error.message });
+    const runtime = getRuntime();
+    return await handleMcpEndpoint(req, res, runtime);
+  } catch (err) {
+    return sendJson(res, 500, {
+      jsonrpc: "2.0",
+      error: { code: -32603, message: err?.message || "Server initialization failed" },
+      id: null
+    });
   }
 }

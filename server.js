@@ -1,20 +1,67 @@
 import http from "node:http";
-import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { handleMcpEndpoint } from "./api/mcp.js";
+import { getRuntime, handleBridgeAction, handleHealthRequest, sendJson } from "./src/http/runtime.js";
 
-const port = Number(process.env.PORT || 3000);
-const token = process.env.MCP_AUTH_TOKEN;
-if (!token) throw new Error("MCP_AUTH_TOKEN is required");
+export function createAppServer(runtimeOverrides = {}) {
+  const runtime = getRuntime(runtimeOverrides);
 
-const server = http.createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, { "content-type": "application/json" });
-    return res.end(JSON.stringify({ ok: true, service: "roblox-mcp", requestId: randomUUID() }));
+  const server = http.createServer(async (req, res) => {
+    try {
+      const urlObj = new URL(req.url || "/", "http://localhost");
+      const pathname = urlObj.pathname.replace(/\/+$/, "") || "/";
+
+      if (pathname === "/health" || pathname === "/api/health") {
+        return await handleHealthRequest(req, res, runtime);
+      }
+
+      if (pathname === "/mcp" || pathname === "/api/mcp") {
+        return await handleMcpEndpoint(req, res, runtime);
+      }
+
+      if (pathname.startsWith("/api/bridge/")) {
+        const action = pathname.slice("/api/bridge/".length);
+        return await handleBridgeAction(req, res, action, runtime);
+      }
+
+      if (pathname === "/") {
+        return sendJson(res, 200, {
+          ok: true,
+          service: runtime.config.serviceName,
+          version: runtime.config.serviceVersion,
+          endpoints: {
+            health: "/health",
+            mcp: "/mcp",
+            bridge: "/api/bridge/:action"
+          }
+        });
+      }
+
+      return sendJson(res, 404, { ok: false, error: "Not found" });
+    } catch (err) {
+      runtime.logger?.error("http_server_error", { message: err?.message });
+      if (!res.headersSent) {
+        sendJson(res, 500, { ok: false, error: err?.message || "Internal server error" });
+      }
+    }
+  });
+
+  return { server, runtime };
+}
+
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (isMain) {
+  const { server, runtime } = createAppServer();
+  if (!runtime.config.mcpAuthToken) {
+    console.warn(
+      "[roblox-mcp] WARNING: MCP_AUTH_TOKEN is not set. Protected endpoints will reject requests until configured."
+    );
   }
-  if (req.headers.authorization !== `Bearer ${token}`) {
-    res.writeHead(401, { "content-type": "application/json" });
-    return res.end(JSON.stringify({ error: "Unauthorized" }));
-  }
-  res.writeHead(501, { "content-type": "application/json" });
-  res.end(JSON.stringify({ error: "Local development transport adapter is not configured yet." }));
-});
-server.listen(port, "0.0.0.0", () => console.log(`Roblox MCP listening on ${port}`));
+  server.listen(runtime.config.port, "0.0.0.0", () => {
+    runtime.logger.info("server_started", {
+      port: runtime.config.port,
+      storeBackend: runtime.store.backend,
+      durable: runtime.store.durable
+    });
+  });
+}
