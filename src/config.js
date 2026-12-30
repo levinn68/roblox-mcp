@@ -1,0 +1,37 @@
+export const SERVICE_NAME = "roblox-studio-mcp";
+export const SERVICE_VERSION = "1.0.0";
+
+function parsePositiveInt(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? ""), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function getConfig(env = process.env) {
+  const isVercel = Boolean(env.VERCEL || env.VERCEL_ENV);
+  const storeBackend = (env.BRIDGE_STORE_BACKEND || "auto").toLowerCase();
+
+  return {
+    serviceName: SERVICE_NAME,
+    serviceVersion: SERVICE_VERSION,
+    port: parsePositiveInt(env.PORT, 3000),
+    isVercel,
+    mcpAuthToken: env.MCP_AUTH_TOKEN || "",
+    allowedOrigins: (env.ALLOWED_ORIGINS || "*")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    storeBackend,
+    allowEphemeralStore: env.ALLOW_EPHEMERAL_STORE === "true",
+    upstashUrl: env.UPSTASH_REDIS_REST_URL || "",
+    upstashToken: env.UPSTASH_REDIS_REST_TOKEN || "",
+    supabaseUrl: env.SUPABASE_URL || "",
+    supabaseServiceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY || "",
+    pairingTokenTtlMs: parsePositiveInt(env.PAIRING_TOKEN_TTL_MS, 10 * 60 * 1000),
+    sessionTtlMs: parsePositiveInt(env.SESSION_TTL_MS, 30 * 60 * 1000),
+    commandTimeoutMs: parsePositiveInt(env.COMMAND_TIMEOUT_MS, 20 * 1000),
+    maxPollWaitMs: Math.min(parsePositiveInt(env.MAX_POLL_WAIT_MS, 4000), 10000),
+    rateLimitWindowMs: parsePositiveInt(env.RATE_LIMIT_WINDOW_MS, 60 * 1000),
+    rateLimitMaxRequests: parsePositiveInt(env.RATE_LIMIT_MAX_REQUESTS, 120),
+    logLevel: (env.LOG_LEVEL || "info").toLowerCase()
+  };
+}
