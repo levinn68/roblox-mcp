@@ -1,5 +1,5 @@
 export const SERVICE_NAME = "roblox-studio-mcp";
-export const SERVICE_VERSION = "1.2.0";
+export const SERVICE_VERSION = "1.3.0";
 
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
@@ -24,6 +24,9 @@ export function getConfig(env = process.env) {
     isVercel,
     publicBaseUrl,
     mcpAuthToken: env.MCP_AUTH_TOKEN || "",
+    openCloudApiKey: (env.ROBLOX_OPEN_CLOUD_API_KEY || "").trim(),
+    creatorUserId: (env.ROBLOX_CREATOR_USER_ID || "").trim(),
+    creatorGroupId: (env.ROBLOX_CREATOR_GROUP_ID || "").trim(),
     allowedOrigins: (env.ALLOWED_ORIGINS || "*")
       .split(",")
       .map((s) => s.trim())

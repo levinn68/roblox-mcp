@@ -8,6 +8,13 @@ import { z } from "zod";
 import { SERVICE_NAME, SERVICE_VERSION } from "./config.js";
 import { BridgeError } from "./bridge/service.js";
 import { renderMapSnapshotToPng, auditMapSnapshot } from "./renderer/map-renderer.js";
+import {
+  buildInsertAssetLuau,
+  downloadAssetBuffer,
+  inferFilenameAndMime,
+  pollOpenCloudOperation,
+  uploadAssetToOpenCloud
+} from "./opencloud/assets.js";
 
 const sessionIdSchema = z
   .string()
@@ -128,9 +135,13 @@ export function buildMcpServer({ bridge, config }) {
     version: SERVICE_VERSION
   });
 
+  const openCloudConfigured = Boolean(
+    config?.openCloudApiKey && (config?.creatorUserId || config?.creatorGroupId)
+  );
+
   server.tool(
     "roblox_status",
-    "Check Roblox MCP server health, durable bridge backend status, and paired Roblox Studio sessions.",
+    "Check Roblox MCP server health, durable bridge backend status, Open Cloud Assets readiness, and paired Roblox Studio sessions.",
     {
       sessionId: sessionIdSchema
     },
@@ -144,6 +155,7 @@ export function buildMcpServer({ bridge, config }) {
             version: SERVICE_VERSION,
             storeBackend: bridge.store.backend,
             durable: bridge.store.durable,
+            openCloudConfigured,
             connected: Boolean(session && session.online),
             session
           });
@@ -155,6 +167,7 @@ export function buildMcpServer({ bridge, config }) {
           version: SERVICE_VERSION,
           storeBackend: bridge.store.backend,
           durable: bridge.store.durable,
+          openCloudConfigured,
           activeSessionCount: sessions.length,
           onlineSessionCount: sessions.filter((s) => s.online).length,
           sessions,
@@ -681,6 +694,301 @@ export function buildMcpServer({ bridge, config }) {
         },
         timeoutMs
       });
+    }
+  );
+
+  server.tool(
+    "upload_and_insert_model",
+    "Upload a 3D model (.glb/.fbx from Tripo 3D, Meshy, Blender, or any URL/base64) or image/decal directly to Roblox Open Cloud Assets API, wait for the official Roblox Asset ID, and automatically insert it into the active Roblox Studio scene via InsertService:LoadAsset without manual Asset Manager import.",
+    {
+      fileUrl: z.string().url().optional().describe("Direct HTTP/HTTPS download URL to the .glb, .fbx, .png, or .jpg asset file (e.g. from Tripo 3D or Meshy)."),
+      base64Data: z.string().min(16).optional().describe("Alternative to fileUrl: raw base64-encoded file bytes (or data URI)."),
+      name: z.string().min(1).max(50).describe("Display name for the uploaded Roblox asset and inserted Studio Model."),
+      description: z.string().max(1000).optional().describe("Optional asset description."),
+      assetType: z.enum(["Model", "Image", "Decal"]).default("Model").describe("Roblox Open Cloud assetType ('Model' for .glb/.fbx 3D meshes, 'Image' or 'Decal' for textures)."),
+      filename: z.string().min(3).max(128).optional().describe("Optional filename with extension (e.g. 'sports_car.glb' or 'crate.fbx') used to infer MIME type."),
+      insertIntoStudio: z.boolean().default(true).describe("When true and assetType='Model', automatically inserts the uploaded asset into Roblox Studio via InsertService:LoadAsset."),
+      parentPath: z.string().min(1).max(512).default("Workspace").describe("Explorer parent path where the inserted model should be placed."),
+      position: vector3Schema.optional().describe("Optional 3D world position {x, y, z} for the inserted model."),
+      rotationDeg: vector3Schema.optional().describe("Optional 3D rotation in degrees {x, y, z}."),
+      scale: z.number().positive().max(1000).optional().describe("Optional uniform scale factor via Model:ScaleTo(scale)."),
+      anchor: z.boolean().default(true).describe("Anchor all BaseParts in the inserted model (default true)."),
+      pollTimeoutMs: z.number().int().min(1000).max(45000).default(22000).describe("Max milliseconds to wait for Roblox Open Cloud processing before returning a pending operationPath."),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({
+      fileUrl,
+      base64Data,
+      name,
+      description,
+      assetType,
+      filename,
+      insertIntoStudio,
+      parentPath,
+      position,
+      rotationDeg,
+      scale,
+      anchor,
+      pollTimeoutMs,
+      sessionId,
+      timeoutMs
+    }) => {
+      if (!openCloudConfigured) {
+        return errorResponse(
+          "OPEN_CLOUD_NOT_CONFIGURED",
+          "Roblox Open Cloud is not configured on the server. Set ROBLOX_OPEN_CLOUD_API_KEY and ROBLOX_CREATOR_USER_ID (or ROBLOX_CREATOR_GROUP_ID)."
+        );
+      }
+      if (!fileUrl && !base64Data) {
+        return errorResponse("INVALID_ARGUMENTS", "Provide either 'fileUrl' or 'base64Data'.");
+      }
+
+      try {
+        let buffer;
+        let headerMime = "";
+        if (fileUrl) {
+          const downloaded = await downloadAssetBuffer(fileUrl);
+          buffer = downloaded.buffer;
+          headerMime = downloaded.headerMime;
+        } else {
+          const match = base64Data.match(/^data:([^;]+);base64,(.+)$/s);
+          const rawB64 = match ? match[2] : base64Data;
+          if (match) headerMime = match[1].trim().toLowerCase();
+          buffer = Buffer.from(rawB64, "base64");
+          if (buffer.length === 0) {
+            return errorResponse("INVALID_ARGUMENTS", "Decoded base64Data is empty.");
+          }
+        }
+
+        const inferred = inferFilenameAndMime(
+          filename ? `https://local.invalid/${filename}` : fileUrl,
+          name,
+          assetType,
+          headerMime && headerMime !== "application/octet-stream" ? headerMime : ""
+        );
+
+        const upload = await uploadAssetToOpenCloud({
+          apiKey: config.openCloudApiKey,
+          creatorUserId: config.creatorUserId,
+          creatorGroupId: config.creatorGroupId,
+          assetType,
+          displayName: name,
+          description: description || "Uploaded via Roblox Studio MCP",
+          buffer,
+          filename: inferred.filename,
+          mimeType: inferred.mimeType,
+          pollTimeoutMs
+        });
+
+        if (!upload.done || !upload.assetId) {
+          return okResponse({
+            ok: true,
+            tool: "upload_and_insert_model",
+            pending: true,
+            operationPath: upload.operationPath,
+            assetType,
+            name,
+            filename: inferred.filename,
+            mimeType: inferred.mimeType,
+            bytes: buffer.length,
+            hint: "Roblox Open Cloud is still processing this asset. Call check_asset_upload with this operationPath in a few seconds (with insertIntoStudio=true to auto-insert once ready)."
+          });
+        }
+
+        let inserted = false;
+        let studioSessionId = null;
+        let studioResult = null;
+        let studioError = null;
+
+        if (insertIntoStudio && assetType === "Model") {
+          const code = buildInsertAssetLuau({
+            assetId: upload.assetId,
+            parentPath,
+            name,
+            position: position ?? null,
+            rotationDeg: rotationDeg ?? null,
+            scale: scale ?? null,
+            anchor
+          });
+          const outcome = await bridge.executeCommand({
+            sessionId,
+            tool: "execute_luau",
+            args: { code },
+            timeoutMs
+          });
+          studioSessionId = outcome.sessionId;
+          if (outcome.ok) {
+            inserted = true;
+            studioResult = outcome.result;
+          } else {
+            studioError = outcome.error || "InsertService:LoadAsset failed in Roblox Studio.";
+          }
+        }
+
+        return okResponse({
+          ok: true,
+          tool: "upload_and_insert_model",
+          pending: false,
+          assetId: upload.assetId,
+          assetUrl: `https://create.roblox.com/store/asset/${upload.assetId}`,
+          operationPath: upload.operationPath,
+          assetType,
+          name,
+          filename: inferred.filename,
+          mimeType: inferred.mimeType,
+          bytes: buffer.length,
+          inserted,
+          studioSessionId,
+          studioResult,
+          ...(studioError ? { studioError } : {})
+        });
+      } catch (err) {
+        if (err instanceof BridgeError) {
+          return errorResponse(err.code, err.message);
+        }
+        return errorResponse("OPEN_CLOUD_UPLOAD_ERROR", err?.message || "Failed to upload or insert Roblox asset.");
+      }
+    }
+  );
+
+  server.tool(
+    "insert_asset_id",
+    "Insert an existing Roblox Model/MeshPart Asset ID directly into the active Roblox Studio scene via InsertService:LoadAsset, with optional position, rotation, scale, parentPath, and anchoring.",
+    {
+      assetId: z.union([z.string().min(1).max(32), z.number().int().positive()]).describe("Numeric Roblox Asset ID (e.g. '1234567890' or 'rbxassetid://1234567890')."),
+      parentPath: z.string().min(1).max(512).default("Workspace").describe("Explorer parent path where the model should be placed."),
+      name: z.string().min(1).max(128).optional().describe("Optional custom Name for the inserted instance."),
+      position: vector3Schema.optional().describe("Optional 3D world position {x, y, z}."),
+      rotationDeg: vector3Schema.optional().describe("Optional 3D rotation in degrees {x, y, z}."),
+      scale: z.number().positive().max(1000).optional().describe("Optional uniform scale factor via Model:ScaleTo(scale)."),
+      anchor: z.boolean().default(true).describe("Anchor all BaseParts in the inserted model (default true)."),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({ assetId, parentPath, name, position, rotationDeg, scale, anchor, sessionId, timeoutMs }) => {
+      try {
+        const code = buildInsertAssetLuau({
+          assetId,
+          parentPath,
+          name: name || "",
+          position: position ?? null,
+          rotationDeg: rotationDeg ?? null,
+          scale: scale ?? null,
+          anchor
+        });
+        return dispatchToStudio(bridge, {
+          sessionId,
+          tool: "execute_luau",
+          args: { code },
+          timeoutMs
+        });
+      } catch (err) {
+        return errorResponse("INVALID_ARGUMENTS", err?.message || "Invalid insert_asset_id arguments.");
+      }
+    }
+  );
+
+  server.tool(
+    "check_asset_upload",
+    "Check the status of a pending Roblox Open Cloud asset upload operationPath and optionally insert the finished Model into Roblox Studio once ready.",
+    {
+      operationPath: z.string().min(5).max(256).describe("Operation path returned by upload_and_insert_model (e.g. 'operations/<id>')."),
+      insertIntoStudio: z.boolean().default(false).describe("If true and the operation finishes with an assetId, automatically insert it into Roblox Studio."),
+      parentPath: z.string().min(1).max(512).default("Workspace").describe("Explorer parent path for auto-insert."),
+      name: z.string().min(1).max(128).optional().describe("Optional custom Name for the inserted instance."),
+      position: vector3Schema.optional().describe("Optional 3D world position {x, y, z}."),
+      rotationDeg: vector3Schema.optional().describe("Optional 3D rotation in degrees {x, y, z}."),
+      scale: z.number().positive().max(1000).optional().describe("Optional uniform scale factor."),
+      anchor: z.boolean().default(true).describe("Anchor all BaseParts in the inserted model."),
+      pollTimeoutMs: z.number().int().min(1000).max(45000).default(20000),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({
+      operationPath,
+      insertIntoStudio,
+      parentPath,
+      name,
+      position,
+      rotationDeg,
+      scale,
+      anchor,
+      pollTimeoutMs,
+      sessionId,
+      timeoutMs
+    }) => {
+      if (!config?.openCloudApiKey) {
+        return errorResponse(
+          "OPEN_CLOUD_NOT_CONFIGURED",
+          "ROBLOX_OPEN_CLOUD_API_KEY is not configured on the server."
+        );
+      }
+      try {
+        const result = await pollOpenCloudOperation({
+          apiKey: config.openCloudApiKey,
+          operationPath,
+          pollTimeoutMs
+        });
+
+        if (!result.done || !result.assetId) {
+          return okResponse({
+            ok: true,
+            tool: "check_asset_upload",
+            done: false,
+            operationPath: result.operationPath,
+            assetId: null
+          });
+        }
+
+        let inserted = false;
+        let studioSessionId = null;
+        let studioResult = null;
+        let studioError = null;
+
+        if (insertIntoStudio) {
+          const code = buildInsertAssetLuau({
+            assetId: result.assetId,
+            parentPath,
+            name: name || "",
+            position: position ?? null,
+            rotationDeg: rotationDeg ?? null,
+            scale: scale ?? null,
+            anchor
+          });
+          const outcome = await bridge.executeCommand({
+            sessionId,
+            tool: "execute_luau",
+            args: { code },
+            timeoutMs
+          });
+          studioSessionId = outcome.sessionId;
+          if (outcome.ok) {
+            inserted = true;
+            studioResult = outcome.result;
+          } else {
+            studioError = outcome.error || "InsertService:LoadAsset failed in Roblox Studio.";
+          }
+        }
+
+        return okResponse({
+          ok: true,
+          tool: "check_asset_upload",
+          done: true,
+          operationPath: result.operationPath,
+          assetId: result.assetId,
+          assetUrl: `https://create.roblox.com/store/asset/${result.assetId}`,
+          inserted,
+          studioSessionId,
+          studioResult,
+          ...(studioError ? { studioError } : {})
+        });
+      } catch (err) {
+        if (err instanceof BridgeError) {
+          return errorResponse(err.code, err.message);
+        }
+        return errorResponse("OPEN_CLOUD_POLL_ERROR", err?.message || "Failed to poll Roblox Open Cloud operation.");
+      }
     }
   );
 
