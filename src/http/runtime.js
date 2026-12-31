@@ -168,6 +168,24 @@ export async function handleBridgeAction(req, res, action, runtime = getRuntime(
       return sendJson(res, 405, { ok: false, error: "GET or DELETE required" });
     }
 
+    if (action === "render") {
+      if (req.method !== "GET") return sendJson(res, 405, { ok: false, error: "GET required" });
+      const query = parseQuery(req);
+      const rawId = String(query.id || "").replace(/\.png$/i, "");
+      if (!rawId) {
+        return sendJson(res, 400, { ok: false, error: "id query parameter is required" });
+      }
+      const rendered = await bridge.getRenderImage(rawId);
+      if (!rendered) {
+        return sendJson(res, 404, { ok: false, error: "Rendered map image not found or expired." });
+      }
+      res.statusCode = 200;
+      res.setHeader("Content-Type", rendered.mimeType || "image/png");
+      res.setHeader("Content-Length", String(rendered.buffer.length));
+      res.setHeader("Cache-Control", "private, max-age=300");
+      return res.end(rendered.buffer);
+    }
+
     if (action === "pair") {
       if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "POST required" });
       const body = await readJsonBody(req);
@@ -179,6 +197,7 @@ export async function handleBridgeAction(req, res, action, runtime = getRuntime(
         placeName: body.placeName,
         studioVersion: body.studioVersion,
         pluginVersion: body.pluginVersion,
+        bridgeUrl: body.bridgeUrl,
         capabilities: body.capabilities
       });
       return sendJson(res, 200, { ok: true, ...paired });

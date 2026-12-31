@@ -1,5 +1,5 @@
 export const SERVICE_NAME = "roblox-studio-mcp";
-export const SERVICE_VERSION = "1.1.0";
+export const SERVICE_VERSION = "1.2.0";
 
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
@@ -10,11 +10,19 @@ export function getConfig(env = process.env) {
   const isVercel = Boolean(env.VERCEL || env.VERCEL_ENV);
   const storeBackend = (env.BRIDGE_STORE_BACKEND || "auto").toLowerCase();
 
+  const rawPublicUrl =
+    env.PUBLIC_BASE_URL ||
+    env.BRIDGE_PUBLIC_URL ||
+    (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : "") ||
+    (env.VERCEL_URL ? `https://${env.VERCEL_URL}` : "");
+  const publicBaseUrl = rawPublicUrl ? rawPublicUrl.trim().replace(/\/+$/, "") : "";
+
   return {
     serviceName: SERVICE_NAME,
     serviceVersion: SERVICE_VERSION,
     port: parsePositiveInt(env.PORT, 3000),
     isVercel,
+    publicBaseUrl,
     mcpAuthToken: env.MCP_AUTH_TOKEN || "",
     allowedOrigins: (env.ALLOWED_ORIGINS || "*")
       .split(",")
@@ -27,7 +35,8 @@ export function getConfig(env = process.env) {
     supabaseUrl: env.SUPABASE_URL || "",
     supabaseServiceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY || "",
     pairingTokenTtlMs: parsePositiveInt(env.PAIRING_TOKEN_TTL_MS, 10 * 60 * 1000),
-    sessionTtlMs: parsePositiveInt(env.SESSION_TTL_MS, 30 * 60 * 1000),
+    sessionTtlMs: parsePositiveInt(env.SESSION_TTL_MS, 24 * 60 * 60 * 1000),
+    renderImageTtlMs: parsePositiveInt(env.RENDER_IMAGE_TTL_MS, 15 * 60 * 1000),
     commandTimeoutMs: parsePositiveInt(env.COMMAND_TIMEOUT_MS, 20 * 1000),
     maxPollWaitMs: Math.min(parsePositiveInt(env.MAX_POLL_WAIT_MS, 4000), 10000),
     rateLimitWindowMs: parsePositiveInt(env.RATE_LIMIT_WINDOW_MS, 60 * 1000),

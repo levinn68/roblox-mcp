@@ -466,6 +466,7 @@ export function buildMcpServer({ bridge, config }) {
       height: z.number().int().min(240).max(900).optional().describe("Optional output image height in pixels."),
       maxParts: z.number().int().min(10).max(2500).default(1200).describe("Maximum BaseParts to capture (prioritizes largest structures first)."),
       includeAudit: z.boolean().default(true).describe("Include an automated spatial QA audit summary alongside the rendered image."),
+      includeBase64: z.boolean().default(false).describe("When true, also embed the PNG base64 string inside the JSON text response as a fallback for clients that strip MCP image blocks."),
       syncStudioCamera: z.boolean().default(false).describe("When true with view='custom', also moves Roblox Studio's CurrentCamera to match."),
       sessionId: sessionIdSchema,
       timeoutMs: timeoutMsSchema
@@ -480,6 +481,7 @@ export function buildMcpServer({ bridge, config }) {
       height,
       maxParts,
       includeAudit,
+      includeBase64,
       syncStudioCamera,
       sessionId,
       timeoutMs
@@ -534,6 +536,31 @@ export function buildMcpServer({ bridge, config }) {
 
         const audit = includeAudit ? auditMapSnapshot(snapshot) : undefined;
 
+        let storedRender = null;
+        let imageUrl = null;
+        try {
+          storedRender = await bridge.storeRenderImage(rendered.buffer || Buffer.from(rendered.base64, "base64"), {
+            meta: {
+              sessionId: outcome.sessionId,
+              view,
+              rootPath: snapshot.rootPath || rootPath,
+              width: rendered.width,
+              height: rendered.height
+            }
+          });
+          let baseUrl = config?.publicBaseUrl || "";
+          if (!baseUrl) {
+            const sessions = await bridge.listSessions().catch(() => []);
+            const active = sessions.find((s) => s.sessionId === outcome.sessionId) || sessions[0];
+            if (active?.bridgeUrl) baseUrl = active.bridgeUrl;
+          }
+          if (baseUrl) {
+            imageUrl = `${baseUrl.replace(/\/+$/, "")}/api/bridge/render?id=${storedRender.renderId}`;
+          }
+        } catch {
+          // Non-fatal: still return native MCP image block
+        }
+
         return okImageResponse(rendered.base64, rendered.mimeType, {
           ok: true,
           tool: "render_map_view",
@@ -544,7 +571,10 @@ export function buildMcpServer({ bridge, config }) {
             width: rendered.width,
             height: rendered.height,
             bytes: rendered.bytes,
-            mimeType: rendered.mimeType
+            mimeType: rendered.mimeType,
+            ...(storedRender ? { renderId: storedRender.renderId, expiresAt: storedRender.expiresAt } : {}),
+            ...(imageUrl ? { url: imageUrl } : {}),
+            ...(includeBase64 ? { base64: rendered.base64 } : {})
           },
           scene: {
             renderedParts: Array.isArray(snapshot.parts) ? snapshot.parts.length : 0,

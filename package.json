@@ -1,6 +1,6 @@
 {
   "name": "roblox-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": false,
   "type": "module",
   "description": "Remote Roblox Studio MCP server with Streamable HTTP + STDIO transports, durable bridge, visual 3D map self-inspection, and Luau Studio connector plugin.",

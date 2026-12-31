@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { constantTimeEqual, generateToken, hashSecret } from "../security/auth.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -50,6 +50,7 @@ export class BridgeService {
     placeName = "Untitled Place",
     studioVersion = "unknown",
     pluginVersion = "1.0.0",
+    bridgeUrl = "",
     capabilities = []
   }) {
     if (!pairingToken || typeof pairingToken !== "string") {
@@ -79,6 +80,7 @@ export class BridgeService {
       placeName: String(placeName).slice(0, 200),
       studioVersion: String(studioVersion).slice(0, 64),
       pluginVersion: String(pluginVersion).slice(0, 32),
+      bridgeUrl: typeof bridgeUrl === "string" && /^https?:\/\//i.test(bridgeUrl.trim()) ? bridgeUrl.trim().replace(/\/+$/, "").slice(0, 256) : "",
       capabilities: Array.isArray(capabilities) ? capabilities.slice(0, 50).map(String) : [],
       connectedAt: new Date(now).toISOString(),
       lastSeenAt: new Date(now).toISOString(),
@@ -316,5 +318,50 @@ export class BridgeService {
       504,
       "COMMAND_TIMEOUT"
     );
+  }
+
+  async storeRenderImage(pngBuffer, { ttlMs, meta = {} } = {}) {
+    if (!Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) {
+      throw new BridgeError("Render PNG buffer is empty.", 400, "INVALID_RENDER_IMAGE");
+    }
+    const effectiveTtl = Math.min(
+      Math.max(Number(ttlMs) || this.config.renderImageTtlMs || 15 * 60 * 1000, 60_000),
+      60 * 60 * 1000
+    );
+    const renderId = `rnd_${randomBytes(16).toString("hex")}`;
+    const now = Date.now();
+    const expiresAt = new Date(now + effectiveTtl).toISOString();
+    await this.store.setJson(
+      `render:${renderId}`,
+      {
+        renderId,
+        mimeType: "image/png",
+        bytes: pngBuffer.length,
+        base64: pngBuffer.toString("base64"),
+        createdAt: new Date(now).toISOString(),
+        expiresAt,
+        meta
+      },
+      effectiveTtl
+    );
+    return { renderId, expiresAt, ttlMs: effectiveTtl };
+  }
+
+  async getRenderImage(renderId) {
+    if (!renderId || typeof renderId !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(renderId)) {
+      return null;
+    }
+    const record = await this.store.getJson(`render:${renderId}`);
+    if (!record || typeof record.base64 !== "string") {
+      return null;
+    }
+    return {
+      renderId: record.renderId || renderId,
+      mimeType: record.mimeType || "image/png",
+      bytes: record.bytes || 0,
+      buffer: Buffer.from(record.base64, "base64"),
+      createdAt: record.createdAt || null,
+      expiresAt: record.expiresAt || null
+    };
   }
 }
