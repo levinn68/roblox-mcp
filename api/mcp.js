@@ -1,4 +1,4 @@
-import { handleMcpHttpRequest } from "../src/mcp-server.js";
+import { handleMcpHttpRequestWithPairing } from "../src/pairing-tool.js";
 import { getRuntime, readJsonBody, sendJson } from "../src/http/runtime.js";
 import {
   applyCorsHeaders,
@@ -55,7 +55,7 @@ export async function handleMcpEndpoint(req, res, runtime = getRuntime()) {
     }
   }
 
-  await handleMcpHttpRequest(req, res, { bridge, config, logger, parsedBody });
+  await handleMcpHttpRequestWithPairing(req, res, { bridge, config, logger, parsedBody });
 }
 
 export default async function handler(req, res) {
