@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createAppServer } from "../server.js";
 import { createBridgeStore, MemoryStore } from "../src/bridge/store.js";
 import { getConfig } from "../src/config.js";
@@ -403,5 +404,88 @@ test("4. Script read/edit, playtest, command timeout, expiration & reconnection,
     assert.ok(r3.headers.get("retry-after"));
   } finally {
     await rlApp.close();
+  }
+});
+
+test("5. STDIO entrypoint (drive-mcp-studio compatibility): initialize, 14-tool discovery, and roblox_status", async () => {
+  const child = spawn(process.execPath, ["stdio.js"], {
+    cwd: process.cwd(),
+    env: { ...process.env, LOG_LEVEL: "info" },
+    stdio: ["pipe", "pipe", "pipe"]
+  });
+
+  const responses = new Map();
+  let stdoutBuffer = "";
+  let parseErrors = [];
+
+  child.stdout.on("data", (chunk) => {
+    stdoutBuffer += chunk.toString("utf8");
+    const lines = stdoutBuffer.split("\n");
+    stdoutBuffer = lines.pop() || "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const msg = JSON.parse(trimmed);
+        if (msg.id !== undefined) responses.set(msg.id, msg);
+      } catch (err) {
+        parseErrors.push(trimmed);
+      }
+    }
+  });
+
+  const sendAndWait = (payload, timeoutMs = 5000) =>
+    new Promise((resolve, reject) => {
+      const start = Date.now();
+      child.stdin.write(JSON.stringify(payload) + "\n");
+      const timer = setInterval(() => {
+        if (responses.has(payload.id)) {
+          clearInterval(timer);
+          resolve(responses.get(payload.id));
+        } else if (Date.now() - start > timeoutMs) {
+          clearInterval(timer);
+          reject(new Error(`STDIO timeout waiting for id=${payload.id}`));
+        }
+      }, 25);
+    });
+
+  try {
+    const init = await sendAndWait({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "drive-mcp-studio-test", version: "1.5.0" }
+      }
+    });
+    assert.equal(init.result.serverInfo.name, "roblox-studio-mcp");
+
+    const list = await sendAndWait({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/list",
+      params: {}
+    });
+    const names = list.result.tools.map((t) => t.name);
+    for (const toolName of REQUIRED_TOOLS) {
+      assert.ok(names.includes(toolName), `STDIO missing tool: ${toolName}`);
+    }
+    assert.equal(names.length, REQUIRED_TOOLS.length);
+
+    const status = await sendAndWait({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "roblox_status", arguments: {} }
+    });
+    const parsed = JSON.parse(status.result.content[0].text);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.service, "roblox-studio-mcp");
+    assert.equal(parseErrors.length, 0, `Non-JSON leaked to stdout: ${parseErrors.join("; ")}`);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((resolve) => child.once("exit", resolve));
   }
 });

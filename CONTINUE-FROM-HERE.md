@@ -1,6 +1,6 @@
 # Continue From Here — Roblox MCP
 
-Last updated: Stage 4 (Phase 7 Documentation Complete)
+Last updated: Stage 4.5 (STDIO Entrypoint for `drive-mcp-studio` Pterodactyl Importer Verified)
 Repository: `https://github.com/levinn68/roblox-mcp` (branch: `main`)
 
 ## Completed Stages (Verified & Pushed to `main`)
@@ -13,16 +13,13 @@ Repository: `https://github.com/levinn68/roblox-mcp` (branch: `main`)
    - `plugin/RobloxConnector.lua` using `HttpService:RequestAsync` polling, exponential backoff, DockWidget UI, undo waypoints, log/error ring buffers, and local `execute_luau` opt-in toggle.
 4. **Stage 3 — Phase 6 (Automated Testing & Node 18 Fix)** (`cceac72`):
    - Added Node 18 `globalThis.crypto` polyfill in `src/mcp-server.js` and `test/roblox-mcp.test.js`.
-   - Verified locally: `npm run check` (11/11 files, exit 0) and `npm test` (4/4 suites passed, 0 failed, 3.6s).
-5. **Stage 4 — Phase 7 (Documentation)** (this commit):
-   - Created/updated `README.md`, `INSTALLATION.md`, `ARCHITECTURE.md`, `API.md`, `SECURITY.md`, `DRIVE-STUDIO-INTEGRATION.md`, `CHANGELOG.md`, `CONTINUE-FROM-HERE.md`, and `.env.example`.
+5. **Stage 4 — Phase 7 (Documentation)** (`c9c857b`):
+   - Added `README.md`, `INSTALLATION.md`, `ARCHITECTURE.md`, `API.md`, `SECURITY.md`, `DRIVE-STUDIO-INTEGRATION.md`, `CHANGELOG.md`, `CONTINUE-FROM-HERE.md`, and `.env.example`.
+6. **Stage 4.5 — `drive-mcp-studio` STDIO Compatibility** (this commit):
+   - Added `stdio.js` (`StdioServerTransport`, stderr-only logging via `MCP_STDIO_MODE=1`, optional co-hosted HTTP bridge via `ROBLOX_BRIDGE_PORT`) and `bin: { "roblox-mcp": "stdio.js" }` in `package.json`.
+   - Verified locally: `npm run check` (12/12 files, exit 0) and `npm test` (5/5 suites passed including live child-process STDIO `initialize`, 14-tool `tools/list`, and `roblox_status`).
 
-## Remaining Stages & Current Blocker
+## Ready Now
 
-- **Stage 5 — Phase 4 (Vercel Deployment) & Phase 5 (DRIVE Studio Integration)**:
-  - **Blocker**: Vercel Official MCP in DRIVE is currently unauthorized (`authorized: false`).
-  - **To Unblock**:
-    1. Authorize Vercel Official MCP in DRIVE (or import `levinn68/roblox-mcp` in the Vercel Dashboard).
-    2. Set `MCP_AUTH_TOKEN` and either Upstash Redis (`UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`) or Supabase (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` after running `supabase/migrations/001_roblox_mcp_bridge.sql`) in Vercel environment variables.
-    3. Deploy `main` and verify live `GET https://<deployment>/health` and `POST https://<deployment>/mcp` (`initialize` + `tools/list`).
-    4. Register `https://<deployment>/mcp` in DRIVE STUDIO with `Authorization: Bearer <MCP_AUTH_TOKEN>` and verify all 14 Roblox tools appear in DRIVE TOOLS.
+- **Import into `drive-mcp-studio` (Pterodactyl)**: Paste `https://github.com/levinn68/roblox-mcp` directly into `drive-mcp-studio`. The importer will auto-detect `bin:roblox-mcp (stdio.js)`, run `npm install --ignore-scripts`, pass STDIO `initialize` + `tools/list` (14 tools), and expose it through Drive MCP Studio's Streamable HTTP gateway.
+- **Vercel HTTPS Deployment**: Pending Vercel authorization in DRIVE (or direct import in Vercel Dashboard) with `MCP_AUTH_TOKEN` + Upstash Redis / Supabase credentials.

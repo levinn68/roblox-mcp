@@ -37,8 +37,9 @@ function sanitizeValue(value, depth = 0) {
   return value;
 }
 
-export function createLogger(level = process.env.LOG_LEVEL || "info") {
+export function createLogger(level = process.env.LOG_LEVEL || "info", options = {}) {
   const minLevel = LEVELS[String(level).toLowerCase()] ?? LEVELS.info;
+  const stderrOnly = Boolean(options.stderrOnly || process.env.MCP_STDIO_MODE === "1");
 
   function emit(lvl, msg, meta = {}) {
     if ((LEVELS[lvl] ?? LEVELS.info) < minLevel) return;
@@ -50,7 +51,7 @@ export function createLogger(level = process.env.LOG_LEVEL || "info") {
       ...sanitizeValue(meta)
     };
     const line = JSON.stringify(entry);
-    if (lvl === "error") {
+    if (stderrOnly || lvl === "error") {
       console.error(line);
     } else if (lvl === "warn") {
       console.warn(line);
