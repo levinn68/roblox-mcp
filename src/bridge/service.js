@@ -112,7 +112,7 @@ export class BridgeService {
     const lastSeenAgeMs = Date.now() - Date.parse(session.lastSeenAt || session.connectedAt);
     return {
       ...pub,
-      online: lastSeenAgeMs < 60_000,
+      online: lastSeenAgeMs < 120_000,
       lastSeenAgeMs
     };
   }

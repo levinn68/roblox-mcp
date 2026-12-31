@@ -1,6 +1,6 @@
 {
   "name": "roblox-mcp",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": false,
   "type": "module",
   "description": "Remote Roblox Studio MCP server with Streamable HTTP + STDIO transports, durable bridge, visual 3D map self-inspection, Roblox Open Cloud 3D asset auto-upload/insert (URL, base64, and one-time direct upload slot for Blender MCP), and Luau Studio connector plugin.",
