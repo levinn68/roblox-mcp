@@ -1,4 +1,4 @@
-import { webcrypto } from "node:crypto";
+import { randomBytes, webcrypto } from "node:crypto";
 if (!globalThis.crypto) {
   globalThis.crypto = webcrypto;
 }
@@ -699,7 +699,7 @@ export function buildMcpServer({ bridge, config }) {
 
   server.tool(
     "upload_and_insert_model",
-    "Upload a 3D model (.glb/.fbx from Tripo 3D, Meshy, Blender, or any URL/base64) or image/decal directly to Roblox Open Cloud Assets API, wait for the official Roblox Asset ID, and automatically insert it into the active Roblox Studio scene via InsertService:LoadAsset without manual Asset Manager import.",
+    "Upload a 3D model (.glb/.fbx from Tripo 3D, Meshy, Blender, or any URL/base64) or image/decal directly to Roblox Open Cloud Assets API, wait for the official Roblox Asset ID, and automatically insert it into the active Roblox Studio scene via InsertService:LoadAsset without manual Asset Manager import. Tip: for .fbx/.glb files exported inside Blender MCP or a remote container, call create_asset_upload_slot instead so Blender Python can POST the raw file bytes directly without base64 bloat in chat.",
     {
       fileUrl: z.string().url().optional().describe("Direct HTTP/HTTPS download URL to the .glb, .fbx, .png, or .jpg asset file (e.g. from Tripo 3D or Meshy)."),
       base64Data: z.string().min(16).optional().describe("Alternative to fileUrl: raw base64-encoded file bytes (or data URI)."),
@@ -988,6 +988,102 @@ export function buildMcpServer({ bridge, config }) {
           return errorResponse(err.code, err.message);
         }
         return errorResponse("OPEN_CLOUD_POLL_ERROR", err?.message || "Failed to poll Roblox Open Cloud operation.");
+      }
+    }
+  );
+
+  server.tool(
+    "create_asset_upload_slot",
+    "Create a secure one-time HTTPS POST upload URL (valid 10 minutes, no API key exposed) so Blender MCP (execute_blender_code) or any local/container script can stream a raw .fbx/.glb/.png file directly to this bridge, which immediately uploads it to Roblox Open Cloud Assets API and auto-inserts it into Roblox Studio via InsertService:LoadAsset. Always prefer this over base64Data for Blender exports.",
+    {
+      name: z.string().min(1).max(50).describe("Display name for the Roblox asset and inserted Studio Model."),
+      filename: z.string().min(3).max(128).describe("Filename with extension (e.g. 'Toyota_Avanza_MPV.fbx' or 'prop.glb')."),
+      assetType: z.enum(["Model", "Image", "Decal"]).default("Model"),
+      description: z.string().max(1000).optional(),
+      insertIntoStudio: z.boolean().default(true).describe("Automatically insert the uploaded Model into Roblox Studio once Open Cloud finishes."),
+      parentPath: z.string().min(1).max(512).default("Workspace").describe("Explorer parent path where the inserted model should be placed (e.g. 'ReplicatedStorage.VehicleTemplates' or 'Workspace')."),
+      position: vector3Schema.optional(),
+      rotationDeg: vector3Schema.optional(),
+      scale: z.number().positive().max(1000).optional(),
+      anchor: z.boolean().default(true),
+      pollTimeoutMs: z.number().int().min(1000).max(45000).default(25000),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({
+      name,
+      filename,
+      assetType,
+      description,
+      insertIntoStudio,
+      parentPath,
+      position,
+      rotationDeg,
+      scale,
+      anchor,
+      pollTimeoutMs,
+      sessionId,
+      timeoutMs
+    }) => {
+      if (!openCloudConfigured) {
+        return errorResponse(
+          "OPEN_CLOUD_NOT_CONFIGURED",
+          "Roblox Open Cloud is not configured on the server. Set ROBLOX_OPEN_CLOUD_API_KEY and ROBLOX_CREATOR_USER_ID (or ROBLOX_CREATOR_GROUP_ID)."
+        );
+      }
+      try {
+        let baseUrl = config?.publicBaseUrl || "";
+        if (!baseUrl) {
+          const sessions = await bridge.listSessions().catch(() => []);
+          const active = (sessionId ? sessions.find((s) => s.sessionId === sessionId) : null) || sessions[0];
+          if (active?.bridgeUrl) baseUrl = active.bridgeUrl;
+        }
+        if (!baseUrl) {
+          return errorResponse("PUBLIC_URL_UNAVAILABLE", "Cannot determine public bridge URL for upload slot.");
+        }
+
+        const inferred = inferFilenameAndMime(`https://local.invalid/${filename}`, name, assetType);
+        const token = randomBytes(24).toString("hex");
+        const ttlMs = 10 * 60 * 1000;
+
+        await bridge.store.setJson(
+          `upload_slot:${token}`,
+          {
+            name,
+            filename: inferred.filename,
+            mimeType: inferred.mimeType,
+            assetType,
+            description: description || "Uploaded via Roblox Studio MCP",
+            insertIntoStudio,
+            parentPath,
+            position: position ?? null,
+            rotationDeg: rotationDeg ?? null,
+            scale: scale ?? null,
+            anchor,
+            pollTimeoutMs,
+            sessionId: sessionId || null,
+            timeoutMs: timeoutMs || null,
+            createdAt: new Date().toISOString()
+          },
+          ttlMs
+        );
+
+        const uploadUrl = `${baseUrl.replace(/\/+$/, "")}/api/bridge/upload-asset?token=${token}`;
+        return okResponse({
+          ok: true,
+          tool: "create_asset_upload_slot",
+          uploadUrl,
+          method: "POST",
+          contentType: inferred.mimeType,
+          filename: inferred.filename,
+          assetType,
+          parentPath,
+          insertIntoStudio,
+          expiresInSeconds: 600,
+          pythonExample: `import urllib.request, json\nwith open("PATH_TO_FILE", "rb") as f:\n    req = urllib.request.Request("${uploadUrl}", data=f.read(), headers={"Content-Type": "${inferred.mimeType}"}, method="POST")\n    print(urllib.request.urlopen(req, timeout=60).read().decode())`
+        });
+      } catch (err) {
+        return errorResponse("UPLOAD_SLOT_ERROR", err?.message || "Failed to create upload slot.");
       }
     }
   );

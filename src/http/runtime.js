@@ -3,6 +3,11 @@ import { createLogger } from "../logger.js";
 import { createBridgeStore } from "../bridge/store.js";
 import { BridgeError, BridgeService } from "../bridge/service.js";
 import {
+  buildInsertAssetLuau,
+  inferFilenameAndMime,
+  uploadAssetToOpenCloud
+} from "../opencloud/assets.js";
+import {
   applyCorsHeaders,
   enforceRateLimit,
   extractBearerToken,
@@ -73,6 +78,39 @@ export async function readJsonBody(req, maxBytes = 1024 * 1024) {
         reject(new BridgeError("Invalid JSON request body.", 400, "INVALID_JSON"));
       }
     });
+    req.on("error", (err) => reject(err));
+  });
+}
+
+export async function readRawBuffer(req, maxBytes = 4.4 * 1024 * 1024) {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > maxBytes) {
+      throw new BridgeError("Asset payload too large.", 413, "PAYLOAD_TOO_LARGE");
+    }
+    return req.body;
+  }
+  if (typeof req.body === "string") {
+    const buf = Buffer.from(req.body, "binary");
+    if (buf.length > maxBytes) {
+      throw new BridgeError("Asset payload too large.", 413, "PAYLOAD_TOO_LARGE");
+    }
+    return buf;
+  }
+
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += bufChunk.length;
+      if (total > maxBytes) {
+        reject(new BridgeError("Asset payload too large.", 413, "PAYLOAD_TOO_LARGE"));
+        req.destroy();
+        return;
+      }
+      chunks.push(bufChunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", (err) => reject(err));
   });
 }
@@ -184,6 +222,109 @@ export async function handleBridgeAction(req, res, action, runtime = getRuntime(
       res.setHeader("Content-Length", String(rendered.buffer.length));
       res.setHeader("Cache-Control", "private, max-age=300");
       return res.end(rendered.buffer);
+    }
+
+    if (action === "upload-asset") {
+      if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "POST required" });
+      const query = parseQuery(req);
+      const token = String(query.token || "").trim();
+      if (!token || !/^[a-f0-9]{24,96}$/i.test(token)) {
+        return sendJson(res, 400, { ok: false, error: "Valid one-time upload token is required." });
+      }
+      if (!config.openCloudApiKey || !(config.creatorUserId || config.creatorGroupId)) {
+        return sendJson(res, 503, { ok: false, error: "Roblox Open Cloud is not configured on this server." });
+      }
+
+      const slot = await store.takeJson(`upload_slot:${token}`);
+      if (!slot) {
+        return sendJson(res, 404, { ok: false, error: "Upload slot not found, expired, or already used." });
+      }
+
+      const buffer = await readRawBuffer(req);
+      if (!buffer || buffer.length === 0) {
+        return sendJson(res, 400, { ok: false, error: "Empty asset body." });
+      }
+
+      const headerMime = String(req.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
+      const inferred = inferFilenameAndMime(
+        slot.filename ? `https://local.invalid/${slot.filename}` : "",
+        slot.name,
+        slot.assetType || "Model",
+        slot.mimeType || (headerMime && headerMime !== "application/octet-stream" ? headerMime : "")
+      );
+
+      const upload = await uploadAssetToOpenCloud({
+        apiKey: config.openCloudApiKey,
+        creatorUserId: config.creatorUserId,
+        creatorGroupId: config.creatorGroupId,
+        assetType: slot.assetType || "Model",
+        displayName: slot.name,
+        description: slot.description || "Uploaded via Roblox Studio MCP",
+        buffer,
+        filename: inferred.filename,
+        mimeType: inferred.mimeType,
+        pollTimeoutMs: slot.pollTimeoutMs || 25000
+      });
+
+      if (!upload.done || !upload.assetId) {
+        return sendJson(res, 202, {
+          ok: true,
+          pending: true,
+          operationPath: upload.operationPath,
+          assetType: slot.assetType || "Model",
+          name: slot.name,
+          filename: inferred.filename,
+          bytes: buffer.length,
+          hint: "Roblox Open Cloud is still processing this asset. Call check_asset_upload with operationPath."
+        });
+      }
+
+      let inserted = false;
+      let studioSessionId = null;
+      let studioResult = null;
+      let studioError = null;
+
+      if (slot.insertIntoStudio !== false && (slot.assetType || "Model") === "Model") {
+        const code = buildInsertAssetLuau({
+          assetId: upload.assetId,
+          parentPath: slot.parentPath || "Workspace",
+          name: slot.name || "",
+          position: slot.position || null,
+          rotationDeg: slot.rotationDeg || null,
+          scale: slot.scale || null,
+          anchor: slot.anchor !== false
+        });
+        const outcome = await bridge.executeCommand({
+          sessionId: slot.sessionId,
+          tool: "execute_luau",
+          args: { code },
+          timeoutMs: slot.timeoutMs
+        });
+        studioSessionId = outcome.sessionId;
+        if (outcome.ok) {
+          inserted = true;
+          studioResult = outcome.result;
+        } else {
+          studioError = outcome.error || "InsertService:LoadAsset failed in Roblox Studio.";
+        }
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        pending: false,
+        assetId: upload.assetId,
+        assetUrl: `https://create.roblox.com/store/asset/${upload.assetId}`,
+        operationPath: upload.operationPath,
+        assetType: slot.assetType || "Model",
+        name: slot.name,
+        filename: inferred.filename,
+        mimeType: inferred.mimeType,
+        bytes: buffer.length,
+        inserted,
+        studioSessionId,
+        studioResult,
+        ...(studioError ? { studioError } : {})
+      });
     }
 
     if (action === "pair") {
