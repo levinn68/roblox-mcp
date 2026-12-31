@@ -1,6 +1,6 @@
 --!strict
 --[[
-    Roblox Studio MCP Connector Plugin (v1.0.0)
+    Roblox Studio MCP Connector Plugin (v1.1.0)
     Repository: https://github.com/levinn68/roblox-mcp
 
     Uses Roblox Studio's supported HttpService:RequestAsync HTTPS polling bridge.
@@ -16,7 +16,7 @@ local RunService = game:GetService("RunService")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
 local TestService = game:GetService("TestService")
 
-local PLUGIN_VERSION = "1.0.0"
+local PLUGIN_VERSION = "1.1.0"
 local SETTING_BRIDGE_URL = "RobloxMCP_BridgeUrl"
 local MAX_OUTPUT_LOGS = 500
 local MAX_SCRIPT_ERRORS = 200
@@ -97,6 +97,39 @@ local function normalizeUrl(raw: string): string
     local trimmed = string.gsub(raw, "^%s*(.-)%s*$", "%1")
     trimmed = string.gsub(trimmed, "/+$", "")
     return trimmed
+end
+
+local function round2(n: number): number
+    return math.floor(n * 100 + 0.5) / 100
+end
+
+local function round3(n: number): number
+    return math.floor(n * 1000 + 0.5) / 1000
+end
+
+local function getPartShape(part: BasePart): string
+    if part:IsA("WedgePart") or part:IsA("CornerWedgePart") then
+        return "Wedge"
+    end
+    if part:IsA("Part") then
+        local shape = (part :: Part).Shape
+        if shape == Enum.PartType.Ball then
+            return "Ball"
+        elseif shape == Enum.PartType.Cylinder then
+            return "Cylinder"
+        elseif shape == Enum.PartType.Wedge or shape == Enum.PartType.CornerWedge then
+            return "Wedge"
+        end
+    end
+    return "Block"
+end
+
+local function getTopGroupName(inst: Instance, root: Instance): string
+    local cur: Instance = inst
+    while cur.Parent ~= nil and cur.Parent ~= root and cur.Parent ~= game do
+        cur = cur.Parent
+    end
+    return cur.Name
 end
 
 -- Utility: Resolve dot-separated Explorer path
@@ -261,7 +294,7 @@ local function summarizeInstance(inst: Instance, includeProps: boolean): { [stri
     return summary
 end
 
--- Command Handlers (all 13 Studio-side MCP tools)
+-- Command Handlers (all 15 Studio-side MCP tools)
 local handlers: { [string]: (args: { [string]: any }) -> any } = {}
 
 handlers.inspect_instance = function(args)
@@ -627,6 +660,165 @@ handlers.get_output_logs = function(args)
     }
 end
 
+handlers.capture_map_snapshot = function(args)
+    local rootPath = tostring(args.rootPath or "Workspace")
+    local maxParts = math.min(math.max(tonumber(args.maxParts) or 1200, 10), 2500)
+    local includeTransparent = args.includeTransparent == true
+
+    local root, err = resolvePath(rootPath)
+    if not root then
+        error(err or ("Root path not found: " .. rootPath))
+    end
+
+    local candidates: { { part: BasePart, vol: number } } = {}
+    local function collectPart(inst: Instance)
+        if inst:IsA("BasePart") and not inst:IsA("Terrain") then
+            local bp = inst :: BasePart
+            if includeTransparent or bp.Transparency < 0.98 then
+                local s = bp.Size
+                local vol = math.abs(s.X * s.Y * s.Z)
+                table.insert(candidates, { part = bp, vol = vol })
+            end
+        end
+    end
+
+    collectPart(root)
+    for _, desc in ipairs(root:GetDescendants()) do
+        collectPart(desc)
+    end
+
+    local totalBaseParts = #candidates
+    if totalBaseParts > maxParts then
+        table.sort(candidates, function(a, b)
+            return a.vol > b.vol
+        end)
+    end
+
+    local partsOut = {}
+    local limit = math.min(totalBaseParts, maxParts)
+    for i = 1, limit do
+        local bp = candidates[i].part
+        local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = bp.CFrame:GetComponents()
+        local sz = bp.Size
+        local col = bp.Color
+        table.insert(partsOut, {
+            n = bp.Name,
+            p = bp:GetFullName(),
+            c = bp.ClassName,
+            sh = getPartShape(bp),
+            pos = { round2(x), round2(y), round2(z) },
+            sz = { round2(sz.X), round2(sz.Y), round2(sz.Z) },
+            rot = {
+                round3(r00), round3(r01), round3(r02),
+                round3(r10), round3(r11), round3(r12),
+                round3(r20), round3(r21), round3(r22),
+            },
+            col = {
+                math.floor(col.R * 255 + 0.5),
+                math.floor(col.G * 255 + 0.5),
+                math.floor(col.B * 255 + 0.5),
+            },
+            tr = round2(bp.Transparency),
+            anc = bp.Anchored,
+            colOn = bp.CanCollide,
+            mat = bp.Material.Name,
+            m = getTopGroupName(bp, root),
+        })
+    end
+
+    local camInfo: any = nil
+    local cam = workspace.CurrentCamera
+    if cam then
+        local cpos = cam.CFrame.Position
+        local clook = cam.CFrame.LookVector
+        camInfo = {
+            pos = { round2(cpos.X), round2(cpos.Y), round2(cpos.Z) },
+            lookVector = { round3(clook.X), round3(clook.Y), round3(clook.Z) },
+            fov = round2(cam.FieldOfView),
+        }
+    end
+
+    return {
+        rootPath = root:GetFullName(),
+        totalBaseParts = totalBaseParts,
+        capturedParts = #partsOut,
+        truncated = totalBaseParts > maxParts,
+        camera = camInfo,
+        parts = partsOut,
+    }
+end
+
+handlers.set_camera = function(args)
+    local cam = workspace.CurrentCamera
+    if not cam then
+        error("Workspace.CurrentCamera is not available.")
+    end
+
+    local eyeVec: Vector3? = nil
+    local targetVec: Vector3? = nil
+
+    if args.focusPath and tostring(args.focusPath) ~= "" then
+        local inst, err = resolvePath(tostring(args.focusPath))
+        if not inst then
+            error(err or ("focusPath not found: " .. tostring(args.focusPath)))
+        end
+        local center = Vector3.new(0, 0, 0)
+        local size = Vector3.new(20, 20, 20)
+        if inst:IsA("BasePart") then
+            center = (inst :: BasePart).Position
+            size = (inst :: BasePart).Size
+        elseif inst:IsA("Model") then
+            local cf, sz = (inst :: Model):GetBoundingBox()
+            center = cf.Position
+            size = sz
+        else
+            local minV = Vector3.new(math.huge, math.huge, math.huge)
+            local maxV = Vector3.new(-math.huge, -math.huge, -math.huge)
+            local found = false
+            for _, d in ipairs(inst:GetDescendants()) do
+                if d:IsA("BasePart") and not d:IsA("Terrain") then
+                    local bp = d :: BasePart
+                    local half = bp.Size * 0.5
+                    local p = bp.Position
+                    minV = Vector3.new(math.min(minV.X, p.X - half.X), math.min(minV.Y, p.Y - half.Y), math.min(minV.Z, p.Z - half.Z))
+                    maxV = Vector3.new(math.max(maxV.X, p.X + half.X), math.max(maxV.Y, p.Y + half.Y), math.max(maxV.Z, p.Z + half.Z))
+                    found = true
+                end
+            end
+            if found then
+                center = (minV + maxV) * 0.5
+                size = maxV - minV
+            end
+        end
+        local radius = math.max(8, size.Magnitude * 0.5)
+        local dist = tonumber(args.distance) or (radius * 2.1)
+        targetVec = center
+        eyeVec = center + Vector3.new(dist * 0.72, dist * 0.58, dist * 0.72)
+    else
+        if type(args.position) ~= "table" or type(args.lookAt) ~= "table" then
+            error("Provide either focusPath or both position and lookAt.")
+        end
+        eyeVec = Vector3.new(tonumber(args.position.x) or 0, tonumber(args.position.y) or 10, tonumber(args.position.z) or 0)
+        targetVec = Vector3.new(tonumber(args.lookAt.x) or 0, tonumber(args.lookAt.y) or 0, tonumber(args.lookAt.z) or 0)
+    end
+
+    if eyeVec and targetVec then
+        cam.CFrame = CFrame.lookAt(eyeVec, targetVec)
+    end
+    if args.fov ~= nil then
+        cam.FieldOfView = math.clamp(tonumber(args.fov) or 70, 20, 110)
+    end
+
+    local finalPos = cam.CFrame.Position
+    local finalLook = cam.CFrame.LookVector
+    return {
+        updated = true,
+        position = { round2(finalPos.X), round2(finalPos.Y), round2(finalPos.Z) },
+        lookVector = { round3(finalLook.X), round3(finalLook.Y), round3(finalLook.Z) },
+        fov = round2(cam.FieldOfView),
+    }
+end
+
 -- HTTP Bridge Client Helpers
 local function httpJson(method: string, path: string, body: any?, bearerToken: string?, extraHeaders: { [string]: string }?)
     local headers: { [string]: string } = {
@@ -946,6 +1138,8 @@ connectButton.MouseButton1Click:Connect(function()
                 "set_instance_property",
                 "get_script_errors",
                 "get_output_logs",
+                "capture_map_snapshot",
+                "set_camera",
             },
         }, pairingToken)
 

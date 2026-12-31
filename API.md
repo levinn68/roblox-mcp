@@ -12,7 +12,7 @@ Public liveness and bridge summary endpoint.
 {
   "ok": true,
   "service": "roblox-studio-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "storeBackend": "upstash-redis",
   "durable": true,
   "activeSessions": 1,
@@ -50,6 +50,9 @@ Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint.
 | `set_instance_property` | `path`, `property`, `value` | `sessionId`, `timeoutMs` | Supports primitives and typed objects (`Vector3`, `CFrame`, `Color3`, `UDim2`, `BrickColor`, `Enum`, `NumberRange`). |
 | `get_script_errors` | *(none)* | `limit`, `clear`, `sessionId`, `timeoutMs` | Returns captured `ScriptContext.Error` entries. |
 | `get_output_logs` | *(none)* | `level`, `limit`, `clear`, `sessionId`, `timeoutMs` | Returns captured `LogService.MessageOut` entries. |
+| `render_map_view` | *(none)* | `view`, `rootPath`, `cameraPosition`, `lookAt`, `fov`, `width`, `height`, `maxParts`, `includeAudit`, `syncStudioCamera`, `sessionId`, `timeoutMs` | Renders a 3D PNG image (`type: "image"`) of the map (`overview` 4-angle grid, `top`, `isometric`, `front`, `side`, `camera`, or `custom` walkthrough) + spatial QA summary. |
+| `audit_map` | *(none)* | `rootPath`, `maxParts`, `floatingThreshold`, `strayDistance`, `sessionId`, `timeoutMs` | Runs automated physical/spatial QA (unanchored parts, floating parts, severe overlap/Z-fighting, spawn clearance, stray parts) with a `healthScore` (0-100). |
+| `set_camera` | `focusPath` or (`position` + `lookAt`) | `distance`, `fov`, `sessionId`, `timeoutMs` | Moves Roblox Studio's `CurrentCamera` to inspect a specific spot or frame a Model/Part. |
 
 ---
 
@@ -64,7 +67,7 @@ Mints a single-use pairing token for Roblox Studio.
 ### `POST /api/bridge/pair`
 Exchanges a single-use pairing token for a Studio session credential.
 - **Auth**: `Authorization: Bearer <pairingToken>`
-- **Body**: `{ "studioName": "Roblox Studio", "placeId": 12345, "placeName": "MyPlace", "studioVersion": "...", "pluginVersion": "1.0.0" }`
+- **Body**: `{ "studioName": "Roblox Studio", "placeId": 12345, "placeName": "MyPlace", "studioVersion": "...", "pluginVersion": "1.1.0" }`
 - **Response (`200 OK`)**: `{ "ok": true, "sessionId": "sess_...", "sessionToken": "rblx_sess_...", "expiresAt": "..." }`
 
 ### `GET /api/bridge/poll?sessionId=<id>&waitMs=<ms>`

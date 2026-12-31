@@ -21,7 +21,10 @@ const REQUIRED_TOOLS = [
   "delete_instance",
   "set_instance_property",
   "get_script_errors",
-  "get_output_logs"
+  "get_output_logs",
+  "render_map_view",
+  "audit_map",
+  "set_camera"
 ];
 
 async function startTestServer(extraEnv = {}) {
@@ -89,7 +92,7 @@ async function pairSimulatedStudio(baseUrl, placeName = "TestPlace", placeId = 1
       placeId,
       placeName,
       studioVersion: "0.650.0",
-      pluginVersion: "1.0.0"
+      pluginVersion: "1.1.0"
     })
   });
   assert.equal(pairRes.status, 200);
@@ -118,7 +121,7 @@ test("1. Health endpoint and durable store guard on Vercel", async () => {
   );
 });
 
-test("2. MCP authentication, invalid requests, initialize, and 14-tool discovery", async () => {
+test("2. MCP authentication, invalid requests, initialize, and 17-tool discovery", async () => {
   const app = await startTestServer();
   try {
     const noAuth = await mcpRpc(app.baseUrl, { jsonrpc: "2.0", id: 1, method: "tools/list" }, "");
@@ -144,7 +147,7 @@ test("2. MCP authentication, invalid requests, initialize, and 14-tool discovery
       params: {
         protocolVersion: "2025-03-26",
         capabilities: {},
-        clientInfo: { name: "test-client", version: "1.0.0" }
+        clientInfo: { name: "test-client", version: "1.1.0" }
       }
     });
     assert.equal(init.status, 200, JSON.stringify(init));
@@ -407,7 +410,7 @@ test("4. Script read/edit, playtest, command timeout, expiration & reconnection,
   }
 });
 
-test("5. STDIO entrypoint (drive-mcp-studio compatibility): initialize, 14-tool discovery, and roblox_status", async () => {
+test("5. STDIO entrypoint (drive-mcp-studio compatibility): initialize, 17-tool discovery, and roblox_status", async () => {
   const child = spawn(process.execPath, ["stdio.js"], {
     cwd: process.cwd(),
     env: { ...process.env, LOG_LEVEL: "info" },
@@ -487,5 +490,102 @@ test("5. STDIO entrypoint (drive-mcp-studio compatibility): initialize, 14-tool 
   } finally {
     child.kill("SIGTERM");
     await new Promise((resolve) => child.once("exit", resolve));
+  }
+});
+
+test("6. Visual map self-inspection (render_map_view PNG, audit_map QA, and set_camera)", async () => {
+  const app = await startTestServer();
+  try {
+    const studio = await pairSimulatedStudio(app.baseUrl, "MapCheckPlace", 888);
+    let running = true;
+
+    const fakeSnapshot = {
+      rootPath: "Workspace",
+      totalBaseParts: 4,
+      capturedParts: 4,
+      truncated: false,
+      camera: { pos: [30, 15, 30], lookVector: [-0.6, -0.3, -0.6], fov: 65 },
+      parts: [
+        { n: "Baseplate", p: "Workspace.Baseplate", c: "Part", sh: "Block", pos: [0, -2, 0], sz: [100, 4, 100], col: [95, 135, 85], tr: 0, anc: true, colOn: true, m: "Baseplate" },
+        { n: "House", p: "Workspace.House", c: "Part", sh: "Block", pos: [0, 5, 0], sz: [16, 10, 16], col: [215, 195, 175], tr: 0, anc: true, colOn: true, m: "House" },
+        { n: "SpawnLocation", p: "Workspace.SpawnLocation", c: "SpawnLocation", sh: "Block", pos: [0, 0.5, 25], sz: [8, 1, 8], col: [160, 160, 160], tr: 0, anc: true, colOn: true, m: "SpawnLocation" },
+        { n: "FloatingBox", p: "Workspace.FloatingBox", c: "Part", sh: "Block", pos: [20, 14, 0], sz: [4, 4, 4], col: [230, 160, 40], tr: 0, anc: false, colOn: true, m: "FloatingBox" }
+      ]
+    };
+
+    const poller = (async () => {
+      while (running) {
+        const res = await fetch(`${app.baseUrl}/api/bridge/poll?sessionId=${studio.sessionId}&waitMs=200`, {
+          headers: { Authorization: `Bearer ${studio.sessionToken}` }
+        });
+        if (!res.ok) break;
+        const data = await res.json();
+        for (const cmd of data.commands || []) {
+          let result = null;
+          if (cmd.tool === "capture_map_snapshot") {
+            result = fakeSnapshot;
+          } else if (cmd.tool === "set_camera") {
+            result = { updated: true, position: [10, 10, 10], lookVector: [0, 0, -1], fov: 65 };
+          }
+          await fetch(`${app.baseUrl}/api/bridge/result`, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${studio.sessionToken}`,
+              "X-Roblox-Session-Id": studio.sessionId,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ commandId: cmd.commandId, ok: true, result, durationMs: 3 })
+          });
+        }
+      }
+    })();
+
+    const renderRes = await mcpRpc(app.baseUrl, {
+      jsonrpc: "2.0",
+      id: 30,
+      method: "tools/call",
+      params: { name: "render_map_view", arguments: { view: "overview" } }
+    });
+    assert.equal(renderRes.status, 200);
+    assert.notEqual(renderRes.json.result.isError, true);
+    const imgBlock = renderRes.json.result.content.find((c) => c.type === "image");
+    const txtBlock = renderRes.json.result.content.find((c) => c.type === "text");
+    assert.ok(imgBlock, "Expected PNG image content block");
+    assert.equal(imgBlock.mimeType, "image/png");
+    const pngBytes = Buffer.from(imgBlock.data, "base64");
+    assert.equal(pngBytes[0], 137);
+    assert.equal(pngBytes[1], 80);
+    assert.equal(pngBytes[2], 78);
+    assert.equal(pngBytes[3], 71);
+    const summary = JSON.parse(txtBlock.text);
+    assert.equal(summary.ok, true);
+    assert.equal(summary.auditSummary.issueCounts.unanchored, 1);
+    assert.equal(summary.auditSummary.issueCounts.floating, 1);
+
+    const auditRes = await mcpRpc(app.baseUrl, {
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: { name: "audit_map", arguments: { rootPath: "Workspace" } }
+    });
+    const auditPayload = JSON.parse(auditRes.json.result.content[0].text);
+    assert.equal(auditPayload.ok, true);
+    assert.equal(auditPayload.issueCounts.unanchored, 1);
+    assert.equal(auditPayload.issueCounts.floating, 1);
+
+    const camRes = await mcpRpc(app.baseUrl, {
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: { name: "set_camera", arguments: { focusPath: "Workspace.House" } }
+    });
+    const camPayload = JSON.parse(camRes.json.result.content[0].text);
+    assert.equal(camPayload.ok, true);
+    assert.equal(camPayload.result.updated, true);
+
+    running = false;
+    await poller;
+  } finally {
+    await app.close();
   }
 });

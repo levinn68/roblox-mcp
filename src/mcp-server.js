@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { z } from "zod";
 import { SERVICE_NAME, SERVICE_VERSION } from "./config.js";
 import { BridgeError } from "./bridge/service.js";
+import { renderMapSnapshotToPng, auditMapSnapshot } from "./renderer/map-renderer.js";
 
 const sessionIdSchema = z
   .string()
@@ -22,6 +23,12 @@ const timeoutMsSchema = z
   .max(25000)
   .optional()
   .describe("Optional command timeout in milliseconds (200-25000).");
+
+const vector3Schema = z.object({
+  x: z.number(),
+  y: z.number(),
+  z: z.number()
+});
 
 const ROBLOX_SCOPES = [
   "game",
@@ -43,6 +50,22 @@ const ROBLOX_SCOPES = [
 function okResponse(data) {
   return {
     content: [{ type: "text", text: JSON.stringify(data, null, 2) }]
+  };
+}
+
+function okImageResponse(base64Data, mimeType, summaryData) {
+  return {
+    content: [
+      {
+        type: "image",
+        data: base64Data,
+        mimeType: mimeType || "image/png"
+      },
+      {
+        type: "text",
+        text: JSON.stringify(summaryData, null, 2)
+      }
+    ]
   };
 }
 
@@ -148,7 +171,7 @@ export function buildMcpServer({ bridge, config }) {
 
   server.tool(
     "execute_luau",
-    "Execute Luau code inside a paired Roblox Studio session. Destructive/privileged operation: requires confirm=true and plugin-side execution opt-in.",
+    "Execute Luau code inside a paired Roblox Studio session. Destructive/privileged operation: requires confirm=true and plugin-side execution opt-in. Tip: after building or modifying 3D map geometry with Luau, call render_map_view and/or audit_map to visually inspect the result and catch floating, unanchored, or misaligned parts.",
     {
       code: z.string().min(1).max(20000).describe("Luau source code to execute in Studio."),
       confirm: z.boolean().default(false).describe("Must be set to true to explicitly confirm Luau execution."),
@@ -319,7 +342,7 @@ export function buildMcpServer({ bridge, config }) {
 
   server.tool(
     "create_instance",
-    "Create a new Roblox Instance under a specified parent path with optional name and initial properties.",
+    "Create a new Roblox Instance under a specified parent path with optional name and initial properties. After building or modifying map parts/models, call render_map_view and audit_map to visually verify placement, proportions, and anchoring.",
     {
       className: z.string().min(1).max(128).describe("Roblox Instance ClassName (e.g. 'Part', 'Folder', 'Script', 'RemoteEvent')."),
       parentPath: z.string().min(1).max(512).describe("Explorer path of the parent instance (e.g. 'Workspace' or 'ReplicatedStorage.Remotes')."),
@@ -416,6 +439,219 @@ export function buildMcpServer({ bridge, config }) {
         args: { level, limit, clear },
         timeoutMs
       })
+  );
+
+  server.tool(
+    "render_map_view",
+    "Render a visual 3D PNG image of the entire Roblox Studio map (or a specific Model/Folder) so the AI can directly see and self-inspect its own work like a human builder. Supports 'overview' (4-angle grid: Top-Down, Isometric SE, Isometric NW, Front), single angles ('top', 'isometric', 'front', 'side'), 'camera' (current Studio viewport camera), or 'custom' walkthrough views (specify cameraPosition + lookAt to inspect eye-level or close-up areas). Call this after creating or editing map geometry to visually verify layout, proportions, and alignment.",
+    {
+      view: z
+        .enum(["overview", "top", "isometric", "front", "side", "camera", "custom"])
+        .default("overview")
+        .describe("Camera view mode. Use 'overview' to see the whole map from 4 angles at once, or 'custom' with cameraPosition + lookAt to fly/walk around the map."),
+      rootPath: z
+        .string()
+        .min(1)
+        .max(512)
+        .default("Workspace")
+        .describe("Explorer path to capture (default 'Workspace', or a specific model/folder like 'Workspace.House')."),
+      cameraPosition: vector3Schema
+        .optional()
+        .describe("Required for view='custom': 3D camera eye coordinates {x, y, z}."),
+      lookAt: vector3Schema
+        .optional()
+        .describe("Required for view='custom': 3D target point {x, y, z} to look at."),
+      fov: z.number().min(20).max(110).optional().describe("Optional field of view in degrees (default 55-65)."),
+      width: z.number().int().min(320).max(1200).optional().describe("Optional output image width in pixels."),
+      height: z.number().int().min(240).max(900).optional().describe("Optional output image height in pixels."),
+      maxParts: z.number().int().min(10).max(2500).default(1200).describe("Maximum BaseParts to capture (prioritizes largest structures first)."),
+      includeAudit: z.boolean().default(true).describe("Include an automated spatial QA audit summary alongside the rendered image."),
+      syncStudioCamera: z.boolean().default(false).describe("When true with view='custom', also moves Roblox Studio's CurrentCamera to match."),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({
+      view,
+      rootPath,
+      cameraPosition,
+      lookAt,
+      fov,
+      width,
+      height,
+      maxParts,
+      includeAudit,
+      syncStudioCamera,
+      sessionId,
+      timeoutMs
+    }) => {
+      if (view === "custom" && (!cameraPosition || !lookAt)) {
+        return errorResponse(
+          "INVALID_ARGUMENTS",
+          "view='custom' requires both 'cameraPosition' ({x,y,z}) and 'lookAt' ({x,y,z})."
+        );
+      }
+
+      try {
+        if (syncStudioCamera && view === "custom" && cameraPosition && lookAt) {
+          await bridge
+            .executeCommand({
+              sessionId,
+              tool: "set_camera",
+              args: { position: cameraPosition, lookAt, fov: fov ?? null },
+              timeoutMs
+            })
+            .catch(() => {});
+        }
+
+        const outcome = await bridge.executeCommand({
+          sessionId,
+          tool: "capture_map_snapshot",
+          args: { rootPath, maxParts },
+          timeoutMs
+        });
+
+        if (!outcome.ok) {
+          return errorResponse(
+            "STUDIO_EXECUTION_ERROR",
+            outcome.error || "Roblox Studio failed while capturing map snapshot.",
+            {
+              commandId: outcome.commandId,
+              sessionId: outcome.sessionId,
+              durationMs: outcome.durationMs
+            }
+          );
+        }
+
+        const snapshot = outcome.result || {};
+        const rendered = renderMapSnapshotToPng(snapshot, {
+          view,
+          width,
+          height,
+          fov,
+          cameraPosition: cameraPosition ? [cameraPosition.x, cameraPosition.y, cameraPosition.z] : undefined,
+          lookAt: lookAt ? [lookAt.x, lookAt.y, lookAt.z] : undefined
+        });
+
+        const audit = includeAudit ? auditMapSnapshot(snapshot) : undefined;
+
+        return okImageResponse(rendered.base64, rendered.mimeType, {
+          ok: true,
+          tool: "render_map_view",
+          sessionId: outcome.sessionId,
+          view,
+          rootPath: snapshot.rootPath || rootPath,
+          image: {
+            width: rendered.width,
+            height: rendered.height,
+            bytes: rendered.bytes,
+            mimeType: rendered.mimeType
+          },
+          scene: {
+            renderedParts: Array.isArray(snapshot.parts) ? snapshot.parts.length : 0,
+            totalBaseParts: snapshot.totalBaseParts ?? 0,
+            bounds: rendered.bounds,
+            studioCamera: snapshot.camera || null
+          },
+          ...(audit
+            ? {
+                auditSummary: {
+                  healthScore: audit.healthScore,
+                  totalIssues: audit.totalIssues,
+                  issueCounts: audit.issueCounts,
+                  topIssues: audit.issues.slice(0, 8),
+                  topModels: audit.topModels.slice(0, 12)
+                }
+              }
+            : {})
+        });
+      } catch (err) {
+        if (err instanceof BridgeError) {
+          return errorResponse(err.code, err.message);
+        }
+        return errorResponse("INTERNAL_BRIDGE_ERROR", err?.message || "Unexpected error while rendering map view.");
+      }
+    }
+  );
+
+  server.tool(
+    "audit_map",
+    "Run an automated physical and spatial QA self-check on the Roblox Studio map. Detects unanchored parts (that would collapse on Play), floating parts without support, severe overlapping/Z-fighting parts, missing or obstructed SpawnLocations, and stray far-away parts. Returns a healthScore (0-100) and exact Explorer paths + coordinates so the AI can self-fix issues.",
+    {
+      rootPath: z.string().min(1).max(512).default("Workspace").describe("Explorer path to audit (default 'Workspace')."),
+      maxParts: z.number().int().min(10).max(2500).default(1500),
+      floatingThreshold: z.number().min(0.2).max(20).default(1.5).describe("Minimum gap in studs above ground/support to flag a part as floating."),
+      strayDistance: z.number().min(50).max(10000).default(500).describe("Distance in studs from median map center beyond which parts are flagged as stray."),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({ rootPath, maxParts, floatingThreshold, strayDistance, sessionId, timeoutMs }) => {
+      try {
+        const outcome = await bridge.executeCommand({
+          sessionId,
+          tool: "capture_map_snapshot",
+          args: { rootPath, maxParts },
+          timeoutMs
+        });
+        if (!outcome.ok) {
+          return errorResponse(
+            "STUDIO_EXECUTION_ERROR",
+            outcome.error || "Roblox Studio failed while capturing map snapshot for audit.",
+            {
+              commandId: outcome.commandId,
+              sessionId: outcome.sessionId,
+              durationMs: outcome.durationMs
+            }
+          );
+        }
+        const audit = auditMapSnapshot(outcome.result || {}, { floatingThreshold, strayDistance });
+        return okResponse({
+          ok: true,
+          tool: "audit_map",
+          sessionId: outcome.sessionId,
+          durationMs: outcome.durationMs,
+          ...audit
+        });
+      } catch (err) {
+        if (err instanceof BridgeError) {
+          return errorResponse(err.code, err.message);
+        }
+        return errorResponse("INTERNAL_BRIDGE_ERROR", err?.message || "Unexpected error while auditing map.");
+      }
+    }
+  );
+
+  server.tool(
+    "set_camera",
+    "Move Roblox Studio's CurrentCamera to a specific 3D position/lookAt target or automatically frame an Explorer Instance/Model so the user and 'camera' view can inspect that exact area.",
+    {
+      position: vector3Schema.optional().describe("Camera 3D position {x, y, z}."),
+      lookAt: vector3Schema.optional().describe("Target 3D point {x, y, z} to look at."),
+      focusPath: z.string().min(1).max(512).optional().describe("Optional Explorer path of a Part/Model/Folder to automatically frame in Studio's camera."),
+      distance: z.number().min(2).max(2000).optional().describe("Optional camera distance multiplier/override when using focusPath."),
+      fov: z.number().min(20).max(110).optional().describe("Optional FieldOfView in degrees."),
+      sessionId: sessionIdSchema,
+      timeoutMs: timeoutMsSchema
+    },
+    async ({ position, lookAt, focusPath, distance, fov, sessionId, timeoutMs }) => {
+      if (!focusPath && (!position || !lookAt)) {
+        return errorResponse(
+          "INVALID_ARGUMENTS",
+          "Provide either 'focusPath' or both 'position' and 'lookAt'."
+        );
+      }
+      return dispatchToStudio(bridge, {
+        sessionId,
+        tool: "set_camera",
+        args: {
+          position: position ?? null,
+          lookAt: lookAt ?? null,
+          focusPath: focusPath ?? null,
+          distance: distance ?? null,
+          fov: fov ?? null
+        },
+        timeoutMs
+      });
+    }
   );
 
   return server;
