@@ -1,6 +1,7 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { buildMcpServer } from "./mcp-server.js";
+import { attachProTools } from "./pro-tools.js";
 
 export function attachPairingTool(server, { bridge, config }) {
   server.tool(
@@ -78,7 +79,10 @@ export async function handleMcpHttpRequestWithPairing(req, res, { bridge, config
     return;
   }
 
-  const server = attachPairingTool(buildMcpServer({ bridge, config }), { bridge, config });
+  const server = attachProTools(
+    attachPairingTool(buildMcpServer({ bridge, config }), { bridge, config }),
+    { bridge, config }
+  );
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true

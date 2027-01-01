@@ -1,5 +1,5 @@
 export const SERVICE_NAME = "roblox-studio-mcp";
-export const SERVICE_VERSION = "1.4.2";
+export const SERVICE_VERSION = "1.5.0";
 
 function parsePositiveInt(value, fallback) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
